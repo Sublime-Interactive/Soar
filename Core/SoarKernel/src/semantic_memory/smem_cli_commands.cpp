@@ -22,6 +22,9 @@
 #include "working_memory.h"
 #include "xml.h"
 
+#include <algorithm>
+#include <vector>
+
 bool SMem_Manager::CLI_add(const char* ltms_str, std::string** err_msg)
 {
     bool return_val = false;
@@ -38,7 +41,15 @@ bool SMem_Manager::CLI_add(const char* ltms_str, std::string** err_msg)
     str_to_ltm_map::iterator c_old;
 
     ltm_set newbies;
-    ltm_set::iterator c_new;
+    /* Order in which the clause being parsed introduces long-term identifiers,
+     * by first appearance in the clause text, subject first. newbies decides
+     * which identifiers are new; newbie_order decides the order in which they
+     * are numbered, written and released below. The set is keyed by ltm_object
+     * pointers, so its traversal order is the heap order of the process:
+     * numbering new identifiers in that order gave the same store a different
+     * id-to-content mapping in every process. */
+    std::vector<ltm_object*> newbie_order;
+    std::vector<ltm_object*>::iterator c_new;
 
     // consume next token
     lexer.get_lexeme();
@@ -51,12 +62,21 @@ bool SMem_Manager::CLI_add(const char* ltms_str, std::string** err_msg)
     // while there are ltms to consume
     while ((lexer.current_lexeme.type == L_PAREN_LEXEME) && (good_ltm))
     {
-        good_ltm = parse_add_clause(&lexer, &(ltms), &(newbies));
+        good_ltm = parse_add_clause(&lexer, &(ltms), &(newbies), &(newbie_order));
 
         if (good_ltm)
         {
+            /* The order must describe exactly the identifiers of the set. If
+             * the two ever disagree the order is not trustworthy: fall back to
+             * the set's own traversal order, which visits every new identifier
+             * exactly once, so nothing is skipped or handled twice. */
+            if (newbie_order.size() != newbies.size())
+            {
+                newbie_order.assign(newbies.begin(), newbies.end());
+            }
+
             // add all newbie lti's as appropriate
-            for (c_new = newbies.begin(); c_new != newbies.end(); c_new++)
+            for (c_new = newbie_order.begin(); c_new != newbie_order.end(); c_new++)
             {
                 if ((*c_new)->lti_id == NIL)
                 {
@@ -72,7 +92,7 @@ bool SMem_Manager::CLI_add(const char* ltms_str, std::string** err_msg)
             }
 
             // add all newbie contents (append, as opposed to replace, children)
-            for (c_new = newbies.begin(); c_new != newbies.end(); c_new++)
+            for (c_new = newbie_order.begin(); c_new != newbie_order.end(); c_new++)
             {
                 if ((*c_new)->slots != NIL)
                 {
@@ -84,7 +104,7 @@ bool SMem_Manager::CLI_add(const char* ltms_str, std::string** err_msg)
             }
 
             // deallocate *contents* of all newbies (need to keep around name->id association for future ltms)
-            for (c_new = newbies.begin(); c_new != newbies.end(); c_new++)
+            for (c_new = newbie_order.begin(); c_new != newbie_order.end(); c_new++)
             {
                deallocate_ltm((*c_new), false);
             }
@@ -94,6 +114,7 @@ bool SMem_Manager::CLI_add(const char* ltms_str, std::string** err_msg)
 
             // clear newbie list
             newbies.clear();
+            newbie_order.clear();
         }
     };
 
@@ -849,7 +870,11 @@ Symbol* SMem_Manager::parse_constant_attr(soar::Lexeme* lexeme)
     return return_val;
 }
 
-bool SMem_Manager::parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* str_to_LTMs, ltm_set* newbies)
+/* Parses one clause of an smem --add command. The new long-term identifiers
+ * of the clause go into newbies (membership) and, in order of first appearance
+ * in the clause text with the subject first, into newbie_order (order); the
+ * caller relies on the two describing the same identifiers. */
+bool SMem_Manager::parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* str_to_LTMs, ltm_set* newbies, std::vector<ltm_object*>* newbie_order)
 {
     bool return_val = false;
 
@@ -967,6 +992,7 @@ bool SMem_Manager::parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* str_to_L
 
                             // definitely a new ltm
                             newbies->insert(l_ltm_temp);
+                            newbie_order->push_back(l_ltm_temp);
 
                             // the new ltm is our parent for this set of values (or further dots)
                             l_ltm_intermediate_parent = l_ltm_temp;
@@ -1087,6 +1113,7 @@ bool SMem_Manager::parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* str_to_L
 
                                                 // possibly a newbie (could be a self-loop)
                                                 newbies->insert(l_ltm_temp);
+                                                newbie_order->push_back(l_ltm_temp);
                                             }
                                         }
 
@@ -1191,6 +1218,10 @@ bool SMem_Manager::parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* str_to_L
         {
             (*p) = l_ltm;
             newbies->insert(l_ltm);
+            /* The subject is the first name of the clause text, so it takes
+             * the front of the order; it was created just now, so it cannot
+             * have been recorded already. */
+            newbie_order->insert(newbie_order->begin(), l_ltm);
         }
         else
         {
@@ -1236,6 +1267,12 @@ bool SMem_Manager::parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* str_to_L
             // contents are new
             newbies->insert((*p));
 
+            /* The subject is the first name of the clause text, so it takes
+             * the front of the order whether or not it was recorded earlier in
+             * this clause (as a value). */
+            newbie_order->erase(std::remove(newbie_order->begin(), newbie_order->end(), (*p)), newbie_order->end());
+            newbie_order->insert(newbie_order->begin(), (*p));
+
             // deallocate
             deallocate_ltm(l_ltm);
         }
@@ -1243,6 +1280,7 @@ bool SMem_Manager::parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* str_to_L
     else
     {
         newbies->clear();
+        newbie_order->clear();
     }
 
     return return_val;

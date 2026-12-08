@@ -178,7 +178,11 @@ class SMem_Manager
         inline void     count_child_connection(std::map<uint64_t, uint64_t>* children, uint64_t child_lti_id);
         void            disconnect_ltm(uint64_t pLTI_ID, std::map<uint64_t, uint64_t>* old_children);
         ltm_slot*       make_ltm_slot(ltm_slot_map* slots, Symbol* attr);
-        bool            parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* ltms, ltm_set* newbies);
+        /* newbie_order receives the new long-term identifiers of the clause in
+         * order of first appearance in the clause text, subject first; the
+         * order is owned by the caller (a local of CLI_add), not by the
+         * manager, so concurrent callers do not share it. */
+        bool            parse_add_clause(soar::Lexer* lexer, str_to_ltm_map* ltms, ltm_set* newbies, std::vector<ltm_object*>* newbie_order);
         Symbol*         parse_constant_attr(soar::Lexeme* lexeme);
         void            store_new(Symbol* pSTI, smem_storage_type store_type, bool pOverwriteOldLinkToLTM, tc_number tc = NIL);
         void            update(Symbol* pSTI, smem_storage_type store_type, tc_number tc = NIL);
